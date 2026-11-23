@@ -49,7 +49,7 @@ CONFIG = {
     "股票":     410000.0, #340000.0
     "投资类保险": 0,        # 投资类保险资产（与「保险月份明细」的保费支出相互独立）
     "公积金账户": 0,        # 公积金账户余额（按月缴存，按年提取入现金/冲抵月供）
-    "0期记账月份": 1,       # 第0期资产负债表的记账月份（1-12），用于计算提取月账户余额
+    "0期记账月份止": 1,       # 第0期资产负债表的记账月份（1-12）；每期自该月次月起算，跨年回绕
     "有息负债": 0,        # 公积金贷款剩余本金800000.0
 
     # ============ 贷款参数 ============
@@ -75,6 +75,7 @@ CONFIG = {
         6: 7000.0,
         9: 3000.0,
     },
+    "计入资产的保险月份": [],       # 勾选「计入资产」的保险月份（当月保费既作支出又计入投资类保险资产；仅允许一条）
     "一次性开支": {               # {(期数, 月份): 金额}，如 (1, 6): 50000 表示第1期6月一次性支出5万
         (1, 6): 100000,
     },
@@ -172,6 +173,16 @@ def year_mortgage_total(loan, loan_mode, payment, principal_per_month, r_loan):
     return total
 
 
+def gjj_cap_editable(loan_mode):
+    """第1期公积金提取额度是否允许手工修正（UI 与计算共用的唯一口径）。
+
+    等额本金的月供逐月递减，第1期按「当年预估全年月供合计」自动算出的额度
+    与实际还款进度不匹配，故只有等额本金模式开放手工输入；等额本息一律自动。
+    手工值仅作用于第1期，第2期起引擎仍按前12个月实付月供之和自动计算。
+    """
+    return loan_mode == "等额本金"
+
+
 def validate(cfg):
     if 1.0 + cfg["R"] <= 0.0:
         raise ValueError("R 必须大于 -100%")
@@ -179,12 +190,15 @@ def validate(cfg):
         raise ValueError("有息负债大于 0 时，贷款剩余期数_月必须大于 0")
     if cfg.get("贷款类型", "等额本息") not in ("等额本金", "等额本息"):
         raise ValueError("贷款类型必须是「等额本金」或「等额本息」")
-    for key in ("年终奖月份", "公积金月份", "0期记账月份"):
+    for key in ("年终奖月份", "公积金月份", "0期记账月份止"):
         if not 1 <= cfg[key] <= 12:
             raise ValueError("{} 必须在 1-12 之间".format(key))
     for month in cfg["保险月份明细"]:
         if not 1 <= month <= 12:
             raise ValueError("保险月份明细中的月份必须在 1-12 之间：{}".format(month))
+    for month in cfg.get("计入资产的保险月份", []):
+        if not 1 <= month <= 12:
+            raise ValueError("计入资产的保险月份必须在 1-12 之间：{}".format(month))
     for (y, m), v in cfg["一次性开支"].items():
         if y < 1 or not 1 <= m <= 12:
             raise ValueError("一次性开支的(期数, 月份)不合法：({}, {})".format(y, m))
@@ -587,6 +601,7 @@ def run_simulation(cfg):
     validate(cfg)
     years = int(cfg["年数"])
     r_sp = (1.0 + cfg["R"]) ** (1.0 / 12.0) - 1.0      # 定投基金 月化收益率
+    r_ins = (1.0 + cfg.get("保险年收益率", 0.0)) ** (1.0 / 12.0) - 1.0  # 投资类保险 月化收益率
     r_loan = cfg["贷款年利率"] / 12.0                    # 贷款月利率
 
     cash, house, sp500, stocks, ins_invest, gjj_acct, loan = (
@@ -620,8 +635,9 @@ def run_simulation(cfg):
         annual_mortgage = year_mortgage_total(loan, loan_mode, payment,
                                               principal_per_month, r_loan)
 
-        # 自 0期记账月份 的次月起循环 12 个日历月（超过 12 月时回绕到 1 月）
-        start_month = cfg["0期记账月份"]
+        # 期数不是自然年：每期自记账月次月起，含 12 个日历月（跨年回绕）。
+        # 例：记账月=3 → 第1期 = 当年4月~次年3月，第2期 = 次年4月~第三年3月
+        start_month = cfg["0期记账月份止"]
         for offset in range(12):
             month = (start_month + offset) % 12 + 1
             salary = cfg["月薪"]
@@ -635,6 +651,10 @@ def run_simulation(cfg):
             social = cfg["每月社保"]
             insurance = cfg["保险月份明细"].get(month, 0.0)
             one_off = cfg["一次性开支"].get((year, month), 0.0)
+
+            # 勾选「计入资产」的保险：当月保费既作为支出扣除，又计入投资类保险资产
+            if month in cfg.get("计入资产的保险月份", []):
+                ins_invest += insurance
 
             cash += salary + bonus
 
@@ -687,6 +707,9 @@ def run_simulation(cfg):
             dca_total += dca_monthly
             cash -= dca_monthly
 
+            # 投资类保险：与定投基金一样按月复利（当月计入的保费当月不计收益，月末整体复利）
+            ins_invest *= 1.0 + r_ins
+
             inc["月薪"] += salary
             inc["公积金"] += gjj_withdraw
             inc["年终奖"] += bonus
@@ -709,10 +732,9 @@ def run_simulation(cfg):
 
         monthly_by_year[year] = monthly
 
-        # 年度末：房产、股票、投资类保险增值（默认 0）
+        # 年度末：房产、股票增值（投资类保险已改为按月复利）
         house *= 1.0 + cfg["房产年涨幅"]
         stocks *= 1.0 + cfg["股票年收益率"]
-        ins_invest *= 1.0 + cfg.get("保险年收益率", 0.0)
 
         curr = {"现金": cash, "房产": house, "定投基金": sp500,
                 "股票": stocks, "投资类保险": ins_invest, "公积金账户": gjj_acct,
@@ -765,7 +787,7 @@ def simulate(cfg):
     text_row("公积金冲贷", "是" if cfg.get("公积金冲贷", False) else "否")
     gjj_cap = cfg.get("可提取公积金(每年)")
     text_row("公积金", "0期记账{}月；每月缴存 {:,}；{} 月提取（额度 {}）".format(
-        cfg.get("0期记账月份", 1), cfg.get("每月缴存公积金", 0.0), cfg["公积金月份"],
+        cfg.get("0期记账月份止", 1), cfg.get("每月缴存公积金", 0.0), cfg["公积金月份"],
         "{:,.0f} 元".format(gjj_cap) if gjj_cap is not None
         else "默认=前12个月月供之和(冲贷开为0)"))
     if cfg["一次性开支"]:
