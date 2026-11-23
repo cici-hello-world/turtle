@@ -16,7 +16,7 @@
   冲贷开 = 0；无贷款时不提取）
 - 支出：每月生活费、月供（由贷款本金/利率/剩余期数推算）、每月社保、
   保险（按月份明细缴纳：1月8400、4月3000、6月7000、9月3000）
-- 支持一次性开支（指定期数+月份）与生活费调整（自指定期数+月份起变为新值），
+- 支持弹性支出（指定期数+月份）与生活费调整（自指定期数+月份起变为新值），
   均计入当期现金流出，反映在资产负债表与现金流表中
 - 定投基金：每月定投（从现金转入，月末买入、当月不计收益），持仓按月复利，
   复合年化收益率 R（变量，自行输入）；第1年每月25,000，第2年起每月5,000
@@ -76,7 +76,7 @@ CONFIG = {
         9: 3000.0,
     },
     "计入资产的保险月份": [],       # 勾选「计入资产」的保险月份（当月保费既作支出又计入投资类保险资产；仅允许一条）
-    "一次性开支": {               # {(期数, 月份): 金额}，如 (1, 6): 50000 表示第1期6月一次性支出5万
+    "弹性支出": {               # {(期数, 月份): 金额}，如 (1, 6): 50000 表示第1期6月弹性支出5万
         (1, 6): 100000,
     },
     "生活费调整": [               # [((期数, 月份), 新月生活费)]，自该期该月起每月生活费变为新值
@@ -199,11 +199,11 @@ def validate(cfg):
     for month in cfg.get("计入资产的保险月份", []):
         if not 1 <= month <= 12:
             raise ValueError("计入资产的保险月份必须在 1-12 之间：{}".format(month))
-    for (y, m), v in cfg["一次性开支"].items():
+    for (y, m), v in cfg["弹性支出"].items():
         if y < 1 or not 1 <= m <= 12:
-            raise ValueError("一次性开支的(期数, 月份)不合法：({}, {})".format(y, m))
+            raise ValueError("弹性支出的(期数, 月份)不合法：({}, {})".format(y, m))
         if v < 0:
-            raise ValueError("一次性开支金额不能为负：({}, {})".format(y, m))
+            raise ValueError("弹性支出金额不能为负：({}, {})".format(y, m))
     for (y, m), v in cfg["生活费调整"]:
         if y < 1 or not 1 <= m <= 12:
             raise ValueError("生活费调整的(期数, 月份)不合法：({}, {})".format(y, m))
@@ -253,8 +253,8 @@ def print_cashflow(inc, exp, mortgage, dca_total, net_cash):
     money_row("  生活费", exp["生活费"])
     money_row("  社保", exp["社保"])
     money_row("  保险", exp["保险"])
-    if exp.get("一次性", 0.0):
-        money_row("  一次性", exp["一次性"])
+    if exp.get("弹性支出", 0.0):
+        money_row("  弹性支出", exp["弹性支出"])
     money_row("  月供", mortgage["月供"])
     if mortgage.get("公积金冲抵", 0.0):
         money_row("    其中公积金冲抵", mortgage["公积金冲抵"])
@@ -552,8 +552,8 @@ def build_excel(cfg, records, flow=None):
         put("  生活费", exp["生活费"])
         put("  社保", exp["社保"])
         put("  保险", exp["保险"])
-        if exp.get("一次性", 0.0):
-            put("  一次性", exp["一次性"])
+        if exp.get("弹性支出", 0.0):
+            put("  弹性支出", exp["弹性支出"])
         put("  月供", mortgage["月供"])
         if mortgage.get("公积金冲抵", 0.0):
             put("    其中公积金冲抵", mortgage["公积金冲抵"])
@@ -624,7 +624,7 @@ def run_simulation(cfg):
 
     for year in range(1, years + 1):
         inc = {"月薪": 0.0, "公积金": 0.0, "年终奖": 0.0}
-        exp = {"生活费": 0.0, "社保": 0.0, "保险": 0.0, "一次性": 0.0}
+        exp = {"生活费": 0.0, "社保": 0.0, "保险": 0.0, "弹性支出": 0.0}
         mortgage = {"月供": 0.0, "本金": 0.0, "利息": 0.0,
                     "现金支付": 0.0, "公积金冲抵": 0.0}
         dca_total = 0.0
@@ -638,6 +638,12 @@ def run_simulation(cfg):
         # 期数不是自然年：每期自记账月次月起，含 12 个日历月（跨年回绕）。
         # 例：记账月=3 → 第1期 = 当年4月~次年3月，第2期 = 次年4月~第三年3月
         start_month = cfg["0期记账月份止"]
+        # 生活费调整的生效判断需基于「序列位置 offset」而非日历月数值比较，
+        # 否则跨年回绕时（如序列 12,1,2,...,11）会误命中回绕前的月份。
+        living_adj = [
+            (sy, ((sm - 1 - start_month) % 12 + 12) % 12, new_living)
+            for (sy, sm), new_living in cfg["生活费调整"]
+        ]
         for offset in range(12):
             month = (start_month + offset) % 12 + 1
             salary = cfg["月薪"]
@@ -645,12 +651,15 @@ def run_simulation(cfg):
             # 缴存自0期记账月次月起：模拟自0期次月开始，故每个月均缴存
             gjj_acct += cfg.get("每月缴存公积金", 0.0)
             living = cfg["每月生活费"]
-            for (sy, sm), new_living in cfg["生活费调整"]:   # 自指定期+月起生效
-                if (year, month) >= (sy, sm):
+            for sy, sm_offset, new_living in living_adj:   # 自指定期+月起生效
+                if year > sy or (year == sy and offset >= sm_offset):
                     living = new_living
             social = cfg["每月社保"]
             insurance = cfg["保险月份明细"].get(month, 0.0)
-            one_off = cfg["一次性开支"].get((year, month), 0.0)
+            one_off = cfg["弹性支出"].get((year, month), 0.0)
+
+            # 投资类保险：与定投基金一致，持仓按月复利（当月新缴保费当月不计收益，月末整体复利）
+            ins_invest *= 1.0 + r_ins
 
             # 勾选「计入资产」的保险：当月保费既作为支出扣除，又计入投资类保险资产
             if month in cfg.get("计入资产的保险月份", []):
@@ -707,16 +716,13 @@ def run_simulation(cfg):
             dca_total += dca_monthly
             cash -= dca_monthly
 
-            # 投资类保险：与定投基金一样按月复利（当月计入的保费当月不计收益，月末整体复利）
-            ins_invest *= 1.0 + r_ins
-
             inc["月薪"] += salary
             inc["公积金"] += gjj_withdraw
             inc["年终奖"] += bonus
             exp["生活费"] += living
             exp["社保"] += social
             exp["保险"] += insurance
-            exp["一次性"] += one_off
+            exp["弹性支出"] += one_off
 
             # 月度现金流明细（用于曲线输出，均为现金口径）
             income_m = salary + bonus + gjj_withdraw
@@ -790,10 +796,10 @@ def simulate(cfg):
         cfg.get("0期记账月份止", 1), cfg.get("每月缴存公积金", 0.0), cfg["公积金月份"],
         "{:,.0f} 元".format(gjj_cap) if gjj_cap is not None
         else "默认=前12个月月供之和(冲贷开为0)"))
-    if cfg["一次性开支"]:
-        text_row("一次性开支", "; ".join(
+    if cfg["弹性支出"]:
+        text_row("弹性支出", "; ".join(
             "第{}期{}月 {:,}".format(y, m, v)
-            for (y, m), v in sorted(cfg["一次性开支"].items())))
+            for (y, m), v in sorted(cfg["弹性支出"].items())))
     if cfg["生活费调整"]:
         text_row("生活费调整", "; ".join(
             "第{}期{}月起 {:,}".format(y, m, v) for (y, m), v in cfg["生活费调整"]))

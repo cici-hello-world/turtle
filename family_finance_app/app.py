@@ -130,7 +130,7 @@ def parse_insurance_df(df):
 
 
 def parse_one_off(df):
-    """解析一次性开支编辑表 -> {(期数, 月份): 金额}"""
+    """解析弹性支出编辑表 -> {(期数, 月份): 金额}"""
     out = {}
     if df is None or df.empty:
         return out
@@ -141,10 +141,10 @@ def parse_one_off(df):
         if pd.isna(y) and pd.isna(m) and pd.isna(v):
             continue
         if pd.isna(y) or pd.isna(m) or pd.isna(v):
-            raise ValueError("「一次性开支」存在未填完整的行")
+            raise ValueError("「弹性支出」存在未填完整的行")
         y, m = int(y), int(m)
         if y < 1 or not 1 <= m <= 12:
-            raise ValueError("「一次性开支」期数/月份不合法：第{}期{}月".format(y, m))
+            raise ValueError("「弹性支出」期数/月份不合法：第{}期{}月".format(y, m))
         out[(y, m)] = float(v)
     return out
 
@@ -267,7 +267,7 @@ with st.expander("③ 投资参数", expanded=True):
     house_gain_pct = c[1].number_input("房产年涨幅(%)", -10.0, 20.0, 0.0, 0.5)
     ins_return_pct = c[2].number_input("保险年收益率(%)", -10.0, 20.0, 0.0, 0.5)
 
-with st.expander("④ 其他设置（保险 / 一次性开支 / 生活费调整）", expanded=False):
+with st.expander("④ 其他设置（保险 / 弹性支出 / 生活费调整）", expanded=False):
     st.write("**保险月份明细**：按月份缴纳，未列出的月份为 0。勾选「计入资产」的保费将计入「投资类保险」资产（仅允许一条）。")
     insurance_df = st.data_editor(
         pd.DataFrame(columns=["月份", "金额", "计入资产"]),
@@ -275,7 +275,7 @@ with st.expander("④ 其他设置（保险 / 一次性开支 / 生活费调整�
         column_config={
             "计入资产": st.column_config.CheckboxColumn("计入资产", help="勾选后该笔保费计入投资类保险资产"),
         })
-    st.write("**一次性开支**：指定期数+月份的一笔额外支出（如第1期6月装修支出 100,000）。")
+    st.write("**弹性支出**：指定期数+月份的一笔额外支出（如第1期6月装修支出 100,000）。")
     one_off_df = st.data_editor(
         pd.DataFrame(columns=["期数", "月份", "金额"]),
         num_rows="dynamic", key="one_off_editor", width="stretch")
@@ -303,7 +303,7 @@ try:
         "每月生活费": living, "每月社保": social,
         "保险月份明细": insurance_detail,
         "计入资产的保险月份": asset_insurance_months,
-        "一次性开支": parse_one_off(one_off_df),
+        "弹性支出": parse_one_off(one_off_df),
         "生活费调整": parse_living_adj(living_adj_df),
         "定投基金定投_第1年每月": dca1, "定投基金定投_第2年起每月": dca2,
         "R": r_pct / 100.0,
