@@ -658,13 +658,14 @@ def _run_long_with_pyramid(df: pd.DataFrame, config,only_one=False,current_lots 
                 if row["Close"] > (entry_price + units_held * 0.5 * row["ATR"]):
                     if current_shares < max_shares:
                         add_price = row["Close"]
-                        stop_loss_price = add_price - config.n_value * entry_atr
                         add_cost = add_price * base_shares * ps
                         trade_cost = _pm_trade_cost(add_cost, config.market, "buy")
                         add_cost+= trade_cost
                         if not _can_afford(add_cost, capital):
+                            # 资金不足拦截:不加仓,也不移动止损(止损只随实际成交移动)
                             _snap()
                             continue
+                        stop_loss_price = add_price - config.n_value * entry_atr
                         current_shares += base_shares
                         total_cost += add_cost
                         capital -= add_cost
